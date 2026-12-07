@@ -1,27 +1,30 @@
-# Kara-Such-Algorithmus
+# Kara-Such-Algorithmus und Pixelkunst
 
-Ein JavaKara-Programm, mit dem Kara alle **von seiner Startposition aus erreichbaren Felder** nach Kleeblättern absucht und die gefundenen Kleeblätter einsammelt.
-
-## Datei
-
-- [KleeblattSuche.java](KleeblattSuche.java) – vollständiger Quellcode
-
-## Funktionsweise
-
-Der Algorithmus nutzt eine **Tiefensuche (Depth-First Search, DFS)**:
-
-1. Kara merkt sich die bereits besuchten Felder in einem zweidimensionalen `boolean`-Array.
-2. Er sammelt ein Kleeblatt auf seinem aktuellen Feld ein.
-3. Er prüft nacheinander alle vier Richtungen und betritt nur Felder ohne Baum oder Pilz.
-4. Er durchsucht das erreichbare Gebiet rekursiv und kehrt nach jedem Abstecher auf das vorherige Feld zurück.
-5. Am Ende steht Kara wieder auf dem Startfeld und zeigt die Anzahl der eingesammelten Kleeblätter an.
+[KleeblattSuche.java](KleeblattSuche.java) – JavaKara-Programm mit interaktivem Auswahlmenü.
 
 ## Verwendung
 
-1. JavaKara öffnen und eine Welt mit Kleeblättern und Hindernissen vorbereiten.
-2. Die Datei `KleeblattSuche.java` in die JavaKara-Programmierumgebung übernehmen.
-3. Das Programm ausführen.
+1. JavaKara öffnen und eine Welt vorbereiten.
+2. Den Quellcode in die JavaKara-Programmierumgebung übernehmen.
+3. Das Programm starten und im Eingabedialog eine Nummer auswählen.
 
-**Hinweise:** Der Code verwendet die klassische JavaKara-API mit `JavaKaraProgram`, `kara`, `world` und `tools`. Erreichbar bedeutet, dass Kara die Felder ohne Verschieben von Pilzen betreten kann. Vollständig abgesperrte Bereiche werden nicht besucht. Ein großer Weltplan kann wegen der rekursiven Suche viel Aufrufspeicher benötigen.
+| Nummer | Funktion |
+| --- | --- |
+| 0 | Beenden |
+| 1 | Kleeblätter suchen und einsammeln |
+| 2 | Smiley |
+| 3 | Herz |
+| 4 | Alien |
+| 5 | Geist |
+| 6 | Spirale |
+| 7 | Schachbrett |
 
-Der Code wurde hier nicht in der JavaKara-Anwendung ausgeführt oder kompiliert.
+Für die Motive eine mindestens 7 × 7 Felder große Welt verwenden, am besten ohne Hindernisse in der Mitte. Kara zeichnet das Motiv zentriert. Vorhandene Blätter im erreichbaren Motivbereich werden bei Bedarf entfernt; außerhalb bleiben sie unverändert. Beim Suchmodus werden alle erreichbaren Blätter eingesammelt.
+
+## Algorithmus
+
+Die iterative Tiefensuche (DFS) speichert besuchte Felder und die noch zu prüfenden Richtungen. Kara umgeht Bäume und Pilze, verschiebt keine Pilze und kehrt zur Startposition und Startausrichtung zurück. Nicht erreichbare Motivfelder werden gemeldet.
+
+Die Motive sind als 7 × 7 Zeichenraster gespeichert: `#` steht für ein Blatt, `.` für ein leeres Feld.
+
+Der Code setzt die klassische JavaKara-API voraus. Ein Test in der originalen JavaKara-Anwendung steht noch aus.
