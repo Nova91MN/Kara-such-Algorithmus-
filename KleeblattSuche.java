@@ -274,8 +274,10 @@ public class KleeblattSuche extends JavaKaraProgram {
             return z;
         }
         double[] q(double[] s) { return vorwaerts(s)[3]; }
-        void lernen(double[] s,int a,double ziel) {
+        double lernen(double[] s,int a,double ziel) {
             double[][] z=vorwaerts(s);
+            double fehler=Math.abs(z[3][a]-ziel);
+            double loss=fehler<=1?0.5*fehler*fehler:fehler-0.5;
             double[] delta=new double[4];
             delta[a]=Math.max(-1,Math.min(1,z[3][a]-ziel)); // Huber-Gradient
             for(int l=2;l>=0;l--) {
@@ -284,7 +286,7 @@ public class KleeblattSuche extends JavaKaraProgram {
                     double[] g=gewichte[l][j];
                     for(int i=0;i<vorher.length;i++) {
                         vorher[i]+=delta[j]*g[i];
-                        g[i]-=0.001*delta[j]*z[l][i];
+                        g[i]-=0.001*(delta[j]*z[l][i]+0.0001*g[i]);
                     }
                     g[g.length-1]-=0.001*delta[j];
                 }
@@ -292,6 +294,7 @@ public class KleeblattSuche extends JavaKaraProgram {
                     if(z[l][i]<=0) vorher[i]=0;
                 delta=vorher;
             }
+            return loss;
         }
         void kopiereVon(Netz n) {
             for(int l=0;l<3;l++)
@@ -312,6 +315,7 @@ public class KleeblattSuche extends JavaKaraProgram {
         final Erfahrung[] replay=new Erfahrung[4096];
         int anzahl, index;
         long episoden, updates;
+        double lossSum; long lossCount;
         Agent() { ziel.kopiereVon(online); }
         static int beste(double[] q,boolean[] m) {
             int a=-1;
@@ -337,7 +341,7 @@ public class KleeblattSuche extends JavaKaraProgram {
                     int a=beste(online.q(t.ns),t.maske);
                     if(a>=0) y+=0.95*ziel.q(t.ns)[a]; // Double DQN
                 }
-                online.lernen(t.s,t.a,y);
+                lossSum+=online.lernen(t.s,t.a,y); lossCount++;
                 if(++updates%200==0) ziel.kopiereVon(online);
             }
         }
@@ -394,11 +398,12 @@ public class KleeblattSuche extends JavaKaraProgram {
     }
     private static LernWelt zufallsWelt(java.util.Random r) {
         LernWelt l=new LernWelt(5+r.nextInt(6),5+r.nextInt(6));
+        double b=0.05+0.25*r.nextDouble(), pD=0.02+0.18*r.nextDouble(), d=0.05+0.25*r.nextDouble();
         for(int i=0;i<l.blatt.length;i++) {
             double u=r.nextDouble();
-            l.baum[i]=u<0.15;
-            l.pilz[i]=u>=0.15 && u<0.27;
-            l.blatt[i]=u>=0.27 && u<0.45;
+            l.baum[i]=u<b;
+            l.pilz[i]=u>=b && u<b+pD;
+            l.blatt[i]=u>=b+pD && u<b+pD+d;
         }
         int p=r.nextInt(l.blatt.length);
         l.baum[p]=false; l.pilz[p]=false; l.blatt[p]=false;
@@ -416,6 +421,62 @@ public class KleeblattSuche extends JavaKaraProgram {
         }
         return new java.io.File(new java.io.File(docs,"JavaKara"),"kara-dqn-v1.bin");
     }
+
+    private static final long VALID_SEED=81267001L, TEST_SEED=91267001L;
+    private static final int EVAL_N=30;
+    private static class Messung {
+        double quote, reward, schritte, erfolg, effizienz;
+        double score() { return quote-0.0001*schritte; }
+        String csv() { return quote+","+reward+","+schritte+","+erfolg+","+effizienz; }
+    }
+    // Gleiche Welten und Schrittgrenzen fuer beide Verfahren.
+    // DFS behandelt Pilze wie der klassische Modus als feste Hindernisse.
+    private Messung pruefen(Agent a,long seed,boolean dfs) {
+        java.util.Random r=new java.util.Random(seed);
+        Messung m=new Messung();
+        for(int k=0;k<EVAL_N;k++) {
+            tools.checkState();
+            LernWelt l=zufallsWelt(r);
+            int start=l.rest, steps=0; double reward=0;
+            int limit=Math.min(300,l.blatt.length*4);
+            int[] stack=new int[l.blatt.length], next=new int[l.blatt.length];
+            int depth=0; stack[0]=l.pos;
+            boolean[] seen=new boolean[l.blatt.length]; seen[l.pos]=true;
+            while(l.rest>0 && steps<limit) {
+                int act=-1;
+                if(dfs) {
+                    while(next[depth]<4) {
+                        int dir=next[depth]++, n=l.nachbar(l.pos,dir);
+                        if(!seen[n] && !l.baum[n] && !l.pilz[n]) {
+                            act=dir; seen[n]=true; stack[++depth]=n; next[depth]=0; break;
+                        }
+                    }
+                    if(act<0) {
+                        if(depth==0) break;
+                        int parent=stack[--depth];
+                        for(int dir=0;dir<4;dir++) if(l.nachbar(l.pos,dir)==parent) {act=dir;break;}
+                    }
+                } else act=Agent.beste(a.online.q(l.zustand()),l.maske());
+                if(act<0) break;
+                reward+=l.schritt(act); steps++;
+            }
+            int collected=start-l.rest;
+            m.quote+=start==0?1:(double)collected/start;
+            m.reward+=reward; m.schritte+=steps;
+            m.erfolg+=l.rest==0?1:0;
+            m.effizienz+=(double)collected/Math.max(1,steps);
+        }
+        m.quote/=EVAL_N; m.reward/=EVAL_N; m.schritte/=EVAL_N;
+        m.erfolg/=EVAL_N; m.effizienz/=EVAL_N;
+        return m;
+    }
+    private void protokoll(java.io.File file,String header,String line) throws java.io.IOException {
+        boolean neu=!file.exists() || file.length()==0;
+        java.io.BufferedWriter w=new java.io.BufferedWriter(new java.io.FileWriter(file,true));
+        try { if(neu) {w.write(header);w.newLine();} w.write(line);w.newLine(); }
+        finally {w.close();}
+    }
+
     private void kiModus(boolean training) {
         Agent agent=new Agent();
         java.io.File datei;
@@ -432,16 +493,25 @@ public class KleeblattSuche extends JavaKaraProgram {
         } catch(SecurityException e) {
             tools.showMessage("JavaKara erlaubt keinen Dateizugriff: "+e.getMessage()); return;
         }
-        LernWelt original=leseWelt();
+        java.io.File bestDatei=new java.io.File(datei.getParentFile(),"kara-dqn-best-v2.bin");
+        java.io.File csv=new java.io.File(datei.getParentFile(),"kara-training-v2.csv");
+        if(!training && bestDatei.exists()) {
+            try {agent.laden(bestDatei);} catch(java.io.IOException e) {tools.showMessage("Bestes Modell unlesbar: "+e.getMessage());return;}
+        }
         if(training) {
             int n=tools.intInput("Wie viele Trainingsepisoden? (1-1000, empfohlen: 100)");
             if(n<1 || n>1000) { tools.showMessage("Training abgebrochen: 1-1000 eingeben."); return; }
-            int erfolgreich=0;
+            int erfolgreich=0, stale=0, block=0, blockErfolg=0;
+            double rewardSum=0, quoteSum=0, stepsSum=0;
             try {
+                Agent best=new Agent();
+                if(bestDatei.exists()) best.laden(bestDatei);
+                else {best.online.kopiereVon(agent.online);best.episoden=agent.episoden;best.updates=agent.updates;best.speichern(bestDatei);}
+                double bestScore=pruefen(best,VALID_SEED,false).score();
                 for(int ep=0;ep<n;ep++) {
                     tools.checkState();
-                    LernWelt l=(ep%5==0 && original.rest>0 && original.blatt.length<=400)
-                        ?original.kopie():zufallsWelt(agent.zufall);
+                    LernWelt l=zufallsWelt(agent.zufall);
+                    int start=l.rest, steps=0; double episodeReward=0;
                     double epsilon=Math.max(0.10,0.9*Math.exp(-agent.episoden/250.0));
                     int limit=Math.min(300,l.blatt.length*4);
                     for(int t=0;t<limit && l.rest>0;t++) {
@@ -449,25 +519,52 @@ public class KleeblattSuche extends JavaKaraProgram {
                         double[] s=l.zustand();
                         int a=agent.waehle(s,l.maske(),epsilon);
                         if(a<0) break;
-                        double r=l.schritt(a);
+                        double r=l.schritt(a); episodeReward+=r; steps++;
                         boolean[] m=l.maske();
                         boolean ende=l.rest==0 || Agent.beste(new double[4],m)<0 || t==limit-1;
                         agent.speichereErfahrung(new Erfahrung(s,a,r,l.zustand(),m,ende));
                     }
-                    if(l.rest==0) erfolgreich++;
+                    if(l.rest==0) {erfolgreich++;blockErfolg++;}
+                    block++; rewardSum+=episodeReward; stepsSum+=steps;
+                    quoteSum+=start==0?1:(double)(start-l.rest)/start;
                     agent.episoden++;
                     if((ep+1)%10==0) {
                         agent.speichern(datei);
                         tools.println("KI: "+(ep+1)+"/"+n+" Episoden, vollstaendig: "+erfolgreich);
                     }
+                    if(agent.episoden%25==0 || ep==n-1) {
+                        Messung v=pruefen(agent,VALID_SEED,false);
+                        double loss=agent.lossCount==0?Double.NaN:agent.lossSum/agent.lossCount;
+                        protokoll(csv,"episode,loss,train_reward,train_quote,train_steps,train_success,val_quote,val_reward,val_steps,val_success,val_leaves_per_step",
+                            agent.episoden+","+loss+","+rewardSum/block+","+quoteSum/block+","+stepsSum/block+","+((double)blockErfolg/block)+","+v.csv());
+                        tools.println("Validierung: "+v.quote+"; Schritte: "+v.schritte+"; Loss: "+loss);
+                        if(v.score()>bestScore+0.000001) {
+                            bestScore=v.score(); agent.speichern(bestDatei); stale=0;
+                        } else stale++;
+                        agent.speichern(datei);
+                        block=blockErfolg=0; rewardSum=quoteSum=stepsSum=0;
+                        agent.lossSum=0;agent.lossCount=0;
+                        if(stale>=8) {tools.println("Early Stopping: 8 Validierungen ohne Verbesserung.");break;}
+                    }
                 }
                 agent.speichern(datei);
-                tools.println("Modell gespeichert: "+datei.getAbsolutePath());
+                agent.laden(bestDatei);
+                tools.println("Aktuellstes Modell: "+datei.getAbsolutePath());
+                tools.println("Bestes Modell: "+bestDatei.getAbsolutePath());
+                tools.println("CSV: "+csv.getAbsolutePath());
             } catch(java.io.IOException e) {
                 tools.showMessage("Speichern fehlgeschlagen: "+e.getMessage()); return;
             } catch(SecurityException e) {
                 tools.showMessage("Speichern nicht erlaubt: "+e.getMessage()); return;
             }
+        }
+        if(!training) {
+            Messung test=pruefen(agent,TEST_SEED,false), baseline=pruefen(agent,TEST_SEED,true);
+            tools.println("Test KI: Quote="+test.quote+", Schritte="+test.schritte+", Blaetter/Schritt="+test.effizienz);
+            tools.println("Test DFS: Quote="+baseline.quote+", Schritte="+baseline.schritte+", Blaetter/Schritt="+baseline.effizienz);
+            try {protokoll(new java.io.File(datei.getParentFile(),"kara-test-v2.csv"),"episode,method,quote,reward,steps,success,leaves_per_step",agent.episoden+",DQN,"+test.csv());
+                protokoll(new java.io.File(datei.getParentFile(),"kara-test-v2.csv"),"episode,method,quote,reward,steps,success,leaves_per_step",agent.episoden+",DFS,"+baseline.csv());
+            } catch(java.io.IOException e) {tools.println("Testprotokoll nicht gespeichert: "+e.getMessage());}
         }
         // In der echten Welt nur legale Bewegungen ausfuehren. Kein Teleportieren.
         LernWelt l=leseWelt();
@@ -501,7 +598,7 @@ public class KleeblattSuche extends JavaKaraProgram {
         tools.showMessage("KI-Lauf beendet!\nGesammelte Blaetter: "+(anfang-l.rest)+
             " / "+anfang+"\nBewegungsschritte: "+schritte+"\nPilze verschoben: "+pushes+
             "\nSchleifenhilfe-Schritte: "+hilfe+"\nTrainingsepisoden insgesamt: "+agent.episoden+
-            "\nModell: "+datei.getAbsolutePath()+
+            "\nModell: "+(bestDatei.exists()?bestDatei:datei).getAbsolutePath()+
             (l.rest>0?"\nRestblaetter: "+l.rest+" (Schrittlimit oder kein sicherer Weg).":""));
     }
 }
