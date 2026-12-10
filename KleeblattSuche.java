@@ -31,6 +31,11 @@ public class KleeblattSuche extends JavaKaraProgram {
             "Bitte eine Nummer eingeben (Musterbereich wird angepasst)."
         );
         if (auswahl == 0 || auswahl == Integer.MIN_VALUE) return;
+        // Verstecktes Easter Egg
+        if (auswahl == 67) {
+            tools.showMessage("SIX SEVEEN");
+            return;
+        }
         if (auswahl < 1 || auswahl > 7) {
             tools.showMessage("Ungueltige Auswahl. Starte das Programm erneut.");
             return;
