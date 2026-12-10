@@ -17,6 +17,10 @@ public class KleeblattSuche extends JavaKaraProgram {
         {"#.#.#.#", ".#.#.#.", "#.#.#.#", ".#.#.#.", "#.#.#.#", ".#.#.#.", "#.#.#.#"}
     };
 
+    private static final String[] EASTER_EGG = {
+        "###.###", "#.....#", "#.....#", "###...#", "#.#..#.", "#.#..#.", "###..#."
+    };
+
     private boolean[][] besucht;
     private int gesammelt, gelegt, entfernt, erreicht;
     private String[] motiv;
@@ -32,18 +36,14 @@ public class KleeblattSuche extends JavaKaraProgram {
         );
         if (auswahl == 0 || auswahl == Integer.MIN_VALUE) return;
         // Verstecktes Easter Egg
-        if (auswahl == 67) {
-            tools.showMessage("SIX SEVEEN");
-            return;
-        }
-        if (auswahl < 1 || auswahl > 7) {
+        if (auswahl != 67 && (auswahl < 1 || auswahl > 7)) {
             tools.showMessage("Ungueltige Auswahl. Starte das Programm erneut.");
             return;
         }
 
         int breite = world.getSizeX();
         int hoehe = world.getSizeY();
-        motiv = auswahl == 1 ? null : MUSTER[auswahl - 2];
+        motiv = auswahl == 67 ? EASTER_EGG : (auswahl == 1 ? null : MUSTER[auswahl - 2]);
         if (motiv != null && (breite < 7 || hoehe < 7)) {
             tools.showMessage("Die Welt muss mindestens 7 x 7 Felder gross sein.");
             return;
@@ -54,6 +54,11 @@ public class KleeblattSuche extends JavaKaraProgram {
         besucht = new boolean[breite][hoehe];
         gesammelt = gelegt = entfernt = erreicht = 0;
         durchsuchen(breite, hoehe);
+
+        if (auswahl == 67) {
+            tools.showMessage("SIX SEVEEN");
+            return;
+        }
 
         if (motiv == null) {
             tools.showMessage("Suche abgeschlossen!\nGesammelte Kleeblaetter: " + gesammelt);
