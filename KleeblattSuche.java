@@ -1,5 +1,7 @@
 import javakara.JavaKaraProgram;
 import java.awt.Point;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Kleeblaetter suchen oder mit Kara Pixelkunst zeichnen. */
 public class KleeblattSuche extends JavaKaraProgram {
@@ -27,8 +29,7 @@ public class KleeblattSuche extends JavaKaraProgram {
     private int links, oben;
     private boolean fraktalAktiv;
     private static final int FRAKTAL_SAMPLES = 16, FRAKTAL_ITER = 4096;
-    private double fraktalSchritt;
-    private long fraktalIterationen, fraktalPunkte;
+    private boolean[][] fraktalBild;
 
     public void myProgram() {
         int auswahl = tools.intInput(
@@ -37,7 +38,7 @@ public class KleeblattSuche extends JavaKaraProgram {
             "2 - Smiley\n3 - Herz\n4 - Alien\n5 - Geist\n" +
             "6 - Spirale\n7 - Schachbrett\n" +
             "8 - KI trainieren und sammeln\n9 - Mit gespeicherter KI sammeln\n" +
-            "10 - Mandelbrot-Fraktal (CPU-intensiv)\n0 - Beenden\n" +
+            "10 - Mandelbrot-Fraktal (Multicore-Vorberechnung)\n0 - Beenden\n" +
             "Bitte eine Nummer eingeben (Musterbereich wird angepasst)."
         );
         if (auswahl == 0 || auswahl == Integer.MIN_VALUE) return;
@@ -127,66 +128,138 @@ public class KleeblattSuche extends JavaKaraProgram {
     }
 
     // ---------------- Mandelbrot-Visualisierung (Option 10) ----------------
-    // Ein Kleeblatt entspricht einem Pixel mit mindestens 50 % Innenflaeche.
-    // 16 x 16 Subpixel je Feld; bis zu 4096 komplexe Iterationen je Subpixel.
-    // Gleicher Massstab fuer x und y, auch bei rechteckigen Kara-Welten.
+    // Phase 1: Alle Felder parallel berechnen; keine Kara-/World-Aufrufe in Workern.
+    // Phase 2: Nur das fertige Bild mit Kara zeichnen.
+    // 16 x 16 Subpixel je Feld, bis zu 4096 Iterationen je Subpixel.
     private void fraktalModus() {
         int breite = world.getSizeX(), hoehe = world.getSizeY();
         if (breite < 7 || hoehe < 7) {
             tools.showMessage("Fuer das Fraktal mindestens 7 x 7 Felder verwenden.");
             return;
         }
-        fraktalSchritt = Math.max(3.2 / breite, 2.4 / hoehe);
-        besucht = new boolean[breite][hoehe];
-        fraktalIterationen = fraktalPunkte = 0;
-        gesammelt = gelegt = entfernt = erreicht = 0;
+        long gesamt = (long) breite * hoehe;
+        if (gesamt > Integer.MAX_VALUE / FRAKTAL_SAMPLES) {
+            tools.showMessage("Die Welt ist fuer die Fraktalberechnung zu gross.");
+            return;
+        }
+        final int felder = (int) gesamt;
+        final int aufgaben = felder * FRAKTAL_SAMPLES;
+        final int kerne = Math.max(1, Runtime.getRuntime().availableProcessors());
+        final double schritt = Math.max(3.2 / breite, 2.4 / hoehe);
+        final int[] innenZeilen = new int[aufgaben];
+        final AtomicInteger naechste = new AtomicInteger();
+        final AtomicInteger fertig = new AtomicInteger();
+        ExecutorService pool = null;
+        long iterationen = 0;
         long start = System.nanoTime();
-        tools.println("Mandelbrot: " + breite + " x " + hoehe +
-            ", 256 Subpixel pro Feld, max. 4096 Iterationen je Subpixel.");
-        tools.println("Freie, grosse Welt (z.B. 80 x 60, falls unterstuetzt) empfohlen.");
+        tools.println("Phase 1/2: Mandelbrot-Vorberechnung mit " + kerne + " CPU-Threads.");
+        tools.println("Kara bleibt stehen, bis alle " + gesamt + " Felder berechnet sind.");
+        try {
+            pool = Executors.newFixedThreadPool(kerne);
+            CompletionService<Long> abschluesse = new ExecutorCompletionService<Long>(pool);
+            for (int k = 0; k < kerne; k++) {
+                abschluesse.submit(new Callable<Long>() {
+                    public Long call() throws InterruptedException {
+                        long lokal = 0;
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                            int job = naechste.getAndIncrement();
+                            if (job >= aufgaben) break;
+                            int feld = job / FRAKTAL_SAMPLES;
+                            int sy = job % FRAKTAL_SAMPLES;
+                            int x = feld % breite, y = feld / breite;
+                            double ci = (y + (sy + 0.5) / FRAKTAL_SAMPLES - hoehe / 2.0) * schritt;
+                            int innen = 0;
+                            for (int sx = 0; sx < FRAKTAL_SAMPLES; sx++) {
+                                double cr = -0.5 + (x + (sx + 0.5) / FRAKTAL_SAMPLES - breite / 2.0) * schritt;
+                                double zr = 0.0, zi = 0.0, rr = 0.0, ii = 0.0;
+                                int n = 0;
+                                while (n < FRAKTAL_ITER && rr + ii <= 4.0) {
+                                    zi = 2.0 * zr * zi + ci;
+                                    zr = rr - ii + cr;
+                                    rr = zr * zr;
+                                    ii = zi * zi;
+                                    n++;
+                                }
+                                lokal += n;
+                                if (rr + ii <= 4.0) innen++;
+                            }
+                            // Jeder Job besitzt genau einen eigenen Arrayplatz.
+                            innenZeilen[job] = innen;
+                            fertig.incrementAndGet();
+                        }
+                        return lokal;
+                    }
+                });
+            }
+            int beendet = 0, letzterProzent = -1;
+            while (beendet < kerne) {
+                tools.checkState();
+                Future<Long> ergebnis = abschluesse.poll(100, TimeUnit.MILLISECONDS);
+                if (ergebnis != null) {
+                    iterationen += ergebnis.get();
+                    beendet++;
+                }
+                int prozent = (int) (100L * fertig.get() / aufgaben);
+                if (prozent >= letzterProzent + 5 || (prozent == 100 && letzterProzent != 100)) {
+                    tools.println("Vorberechnung: " + prozent + " %");
+                    letzterProzent = prozent;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        } catch (ExecutionException e) {
+            tools.showMessage("Fraktalberechnung fehlgeschlagen: " + e.getCause());
+            return;
+        } catch (SecurityException e) {
+            tools.showMessage("JavaKara erlaubt keine parallelen CPU-Threads: " + e.getMessage());
+            return;
+        } finally {
+            if (pool != null) pool.shutdownNow();
+        }
+
+        // Future.get() garantiert, dass alle Worker-Ergebnisse sichtbar sind.
+        // Erst nach vollstaendiger Berechnung und Reduktion darf Kara loslaufen.
+        fraktalBild = new boolean[breite][hoehe];
+        for (int feld = 0; feld < felder; feld++) {
+            if (feld % 256 == 0) tools.checkState();
+            int innen = 0;
+            for (int sy = 0; sy < FRAKTAL_SAMPLES; sy++)
+                innen += innenZeilen[feld * FRAKTAL_SAMPLES + sy];
+            fraktalBild[feld % breite][feld / breite] =
+                innen * 2 >= FRAKTAL_SAMPLES * FRAKTAL_SAMPLES;
+        }
+        double rechenzeit = (System.nanoTime() - start) / 1e9;
+        tools.println("Vorberechnung abgeschlossen: " + rechenzeit + " s, " +
+            iterationen + " Iterationen, " + kerne + " CPU-Threads.");
+        tools.println("Phase 2/2: Kara zeichnet das fertige Muster.");
+        besucht = new boolean[breite][hoehe];
+        gesammelt = gelegt = entfernt = erreicht = 0;
+        long zeichnenStart = System.nanoTime();
         fraktalAktiv = true;
         try {
             durchsuchen(breite, hoehe);
         } finally {
             fraktalAktiv = false;
+            fraktalBild = null;
         }
-        double sekunden = (System.nanoTime() - start) / 1e9;
-        long gesamt = (long) breite * hoehe;
+        double zeichnenZeit = (System.nanoTime() - zeichnenStart) / 1e9;
         tools.showMessage("Mandelbrot-Fraktal fertig!\n" +
-            "Berechnete Felder: " + erreicht + " / " + gesamt + "\n" +
+            "CPU-Threads: " + kerne + "\n" +
+            "Vorberechnete Felder: " + gesamt + "\n" +
+            "Gezeichnete/bearbeitete Felder: " + erreicht + " / " + gesamt + "\n" +
             "Nicht erreichbare Felder (inkl. Hindernisse): " + (gesamt - erreicht) + "\n" +
-            "Berechnete Subpixel: " + fraktalPunkte + "\n" +
-            "Komplexe Iterationen: " + fraktalIterationen + "\n" +
+            "Berechnete Subpixel: " + ((long) aufgaben * FRAKTAL_SAMPLES) + "\n" +
+            "Komplexe Iterationen: " + iterationen + "\n" +
             "Neu gelegte Blaetter: " + gelegt + "\n" +
             "Entfernte Blaetter: " + entfernt + "\n" +
-            "Gesamtlaufzeit: " + sekunden + " s (inkl. Kara-Bewegungen)");
+            "Vorberechnung: " + rechenzeit + " s\n" +
+            "Zeichnen: " + zeichnenZeit + " s");
     }
 
     private void fraktalFeld(Point p) {
-        int innen = 0;
-        int breite = besucht.length, hoehe = besucht[0].length;
-        for (int sy = 0; sy < FRAKTAL_SAMPLES; sy++) {
-            // Stop/Pause auch waehrend laengerer Rechenphasen beachten.
-            tools.checkState();
-            double ci = (p.y + (sy + 0.5) / FRAKTAL_SAMPLES - hoehe / 2.0) * fraktalSchritt;
-            for (int sx = 0; sx < FRAKTAL_SAMPLES; sx++) {
-                double cr = -0.5 + (p.x + (sx + 0.5) / FRAKTAL_SAMPLES - breite / 2.0) * fraktalSchritt;
-                double zr = 0.0, zi = 0.0, rr = 0.0, ii = 0.0;
-                int n = 0;
-                // z(n+1) = z(n)^2 + c, mit z(0) = 0.
-                while (n < FRAKTAL_ITER && rr + ii <= 4.0) {
-                    zi = 2.0 * zr * zi + ci;
-                    zr = rr - ii + cr;
-                    rr = zr * zr;
-                    ii = zi * zi;
-                    n++;
-                }
-                fraktalIterationen += n;
-                fraktalPunkte++;
-                if (rr + ii <= 4.0) innen++;
-            }
-        }
-        boolean blatt = innen * 2 >= FRAKTAL_SAMPLES * FRAKTAL_SAMPLES;
+        boolean blatt = fraktalBild[p.x][p.y];
         if (blatt && !kara.onLeaf()) {
             kara.putLeaf();
             gelegt++;
@@ -195,10 +268,6 @@ public class KleeblattSuche extends JavaKaraProgram {
             entfernt++;
         }
         erreicht++;
-        if (erreicht % 100 == 0) {
-            tools.println("Fraktal: " + erreicht + " / " + ((long) breite * hoehe) +
-                " Felder; " + fraktalIterationen + " Iterationen");
-        }
     }
 
     // Iterative Tiefensuche: vermeidet einen rekursiven Stackoverflow.
