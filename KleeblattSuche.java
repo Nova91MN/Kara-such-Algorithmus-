@@ -25,6 +25,10 @@ public class KleeblattSuche extends JavaKaraProgram {
     private int gesammelt, gelegt, entfernt, erreicht;
     private String[] motiv;
     private int links, oben;
+    private boolean fraktalAktiv;
+    private static final int FRAKTAL_SAMPLES = 16, FRAKTAL_ITER = 4096;
+    private double fraktalSchritt;
+    private long fraktalIterationen, fraktalPunkte;
 
     public void myProgram() {
         int auswahl = tools.intInput(
@@ -32,12 +36,17 @@ public class KleeblattSuche extends JavaKaraProgram {
             "1 - Kleeblaetter suchen und sammeln\n" +
             "2 - Smiley\n3 - Herz\n4 - Alien\n5 - Geist\n" +
             "6 - Spirale\n7 - Schachbrett\n" +
-            "8 - KI trainieren und sammeln\n9 - Mit gespeicherter KI sammeln\n0 - Beenden\n" +
+            "8 - KI trainieren und sammeln\n9 - Mit gespeicherter KI sammeln\n" +
+            "10 - Mandelbrot-Fraktal (CPU-intensiv)\n0 - Beenden\n" +
             "Bitte eine Nummer eingeben (Musterbereich wird angepasst)."
         );
         if (auswahl == 0 || auswahl == Integer.MIN_VALUE) return;
         if (auswahl == 8 || auswahl == 9) {
             kiModus(auswahl == 8);
+            return;
+        }
+        if (auswahl == 10) {
+            fraktalModus();
             return;
         }
         // Verstecktes Easter Egg
@@ -90,6 +99,10 @@ public class KleeblattSuche extends JavaKaraProgram {
     private void feldBearbeiten() {
         Point p = kara.getPosition();
         besucht[p.x][p.y] = true;
+        if (fraktalAktiv) {
+            fraktalFeld(p);
+            return;
+        }
         if (motiv == null) {
             if (kara.onLeaf()) {
                 kara.removeLeaf();
@@ -110,6 +123,81 @@ public class KleeblattSuche extends JavaKaraProgram {
         } else if (kara.onLeaf()) {
             kara.removeLeaf();
             entfernt++;
+        }
+    }
+
+    // ---------------- Mandelbrot-Visualisierung (Option 10) ----------------
+    // Ein Kleeblatt entspricht einem Pixel mit mindestens 50 % Innenflaeche.
+    // 16 x 16 Subpixel je Feld; bis zu 4096 komplexe Iterationen je Subpixel.
+    // Gleicher Massstab fuer x und y, auch bei rechteckigen Kara-Welten.
+    private void fraktalModus() {
+        int breite = world.getSizeX(), hoehe = world.getSizeY();
+        if (breite < 7 || hoehe < 7) {
+            tools.showMessage("Fuer das Fraktal mindestens 7 x 7 Felder verwenden.");
+            return;
+        }
+        fraktalSchritt = Math.max(3.2 / breite, 2.4 / hoehe);
+        besucht = new boolean[breite][hoehe];
+        fraktalIterationen = fraktalPunkte = 0;
+        gesammelt = gelegt = entfernt = erreicht = 0;
+        long start = System.nanoTime();
+        tools.println("Mandelbrot: " + breite + " x " + hoehe +
+            ", 256 Subpixel pro Feld, max. 4096 Iterationen je Subpixel.");
+        tools.println("Freie, grosse Welt (z.B. 80 x 60, falls unterstuetzt) empfohlen.");
+        fraktalAktiv = true;
+        try {
+            durchsuchen(breite, hoehe);
+        } finally {
+            fraktalAktiv = false;
+        }
+        double sekunden = (System.nanoTime() - start) / 1e9;
+        long gesamt = (long) breite * hoehe;
+        tools.showMessage("Mandelbrot-Fraktal fertig!\n" +
+            "Berechnete Felder: " + erreicht + " / " + gesamt + "\n" +
+            "Nicht erreichbare Felder (inkl. Hindernisse): " + (gesamt - erreicht) + "\n" +
+            "Berechnete Subpixel: " + fraktalPunkte + "\n" +
+            "Komplexe Iterationen: " + fraktalIterationen + "\n" +
+            "Neu gelegte Blaetter: " + gelegt + "\n" +
+            "Entfernte Blaetter: " + entfernt + "\n" +
+            "Gesamtlaufzeit: " + sekunden + " s (inkl. Kara-Bewegungen)");
+    }
+
+    private void fraktalFeld(Point p) {
+        int innen = 0;
+        int breite = besucht.length, hoehe = besucht[0].length;
+        for (int sy = 0; sy < FRAKTAL_SAMPLES; sy++) {
+            // Stop/Pause auch waehrend laengerer Rechenphasen beachten.
+            tools.checkState();
+            double ci = (p.y + (sy + 0.5) / FRAKTAL_SAMPLES - hoehe / 2.0) * fraktalSchritt;
+            for (int sx = 0; sx < FRAKTAL_SAMPLES; sx++) {
+                double cr = -0.5 + (p.x + (sx + 0.5) / FRAKTAL_SAMPLES - breite / 2.0) * fraktalSchritt;
+                double zr = 0.0, zi = 0.0, rr = 0.0, ii = 0.0;
+                int n = 0;
+                // z(n+1) = z(n)^2 + c, mit z(0) = 0.
+                while (n < FRAKTAL_ITER && rr + ii <= 4.0) {
+                    zi = 2.0 * zr * zi + ci;
+                    zr = rr - ii + cr;
+                    rr = zr * zr;
+                    ii = zi * zi;
+                    n++;
+                }
+                fraktalIterationen += n;
+                fraktalPunkte++;
+                if (rr + ii <= 4.0) innen++;
+            }
+        }
+        boolean blatt = innen * 2 >= FRAKTAL_SAMPLES * FRAKTAL_SAMPLES;
+        if (blatt && !kara.onLeaf()) {
+            kara.putLeaf();
+            gelegt++;
+        } else if (!blatt && kara.onLeaf()) {
+            kara.removeLeaf();
+            entfernt++;
+        }
+        erreicht++;
+        if (erreicht % 100 == 0) {
+            tools.println("Fraktal: " + erreicht + " / " + ((long) breite * hoehe) +
+                " Felder; " + fraktalIterationen + " Iterationen");
         }
     }
 
